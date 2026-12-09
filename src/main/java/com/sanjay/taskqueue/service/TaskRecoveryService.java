@@ -1,7 +1,6 @@
 package com.sanjay.taskqueue.service;
 
 import com.sanjay.taskqueue.model.Task;
-import com.sanjay.taskqueue.model.TaskStatus;
 import com.sanjay.taskqueue.queue.TaskQueue;
 import com.sanjay.taskqueue.repository.TaskRepository;
 
@@ -30,15 +29,17 @@ public class TaskRecoveryService {
 
     private void recoverTasks() {
         try {
-            int recovered = repository.recoverStuckTasks(timeoutSeconds);
-            if (recovered == 0) {
+            
+            List<Task> recovered =
+                    repository.recoverStuckTasksAndFailExecutions(timeoutSeconds);
+
+            if (recovered.isEmpty()) {
                 return;
             }
 
-            System.out.println("Recovered " + recovered + " stuck task(s).");
+            System.out.println("Recovered " + recovered.size() + " stuck task(s).");
 
-            List<Task> queuedTasks = repository.findByStatus(TaskStatus.QUEUED);
-            for (Task task : queuedTasks) {
+            for (Task task : recovered) {
                 queue.addTask(task);
             }
         } catch (Exception e) {
