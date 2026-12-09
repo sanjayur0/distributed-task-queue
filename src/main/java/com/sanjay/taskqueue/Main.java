@@ -1,11 +1,14 @@
 package com.sanjay.taskqueue;
 
+import com.sanjay.taskqueue.db.Database;
 import com.sanjay.taskqueue.model.Task;
 import com.sanjay.taskqueue.model.TaskStatus;
 import com.sanjay.taskqueue.queue.TaskQueue;
 import com.sanjay.taskqueue.repository.TaskRepository;
+import com.sanjay.taskqueue.scheduler.RetryPoller;
 import com.sanjay.taskqueue.server.TaskHttpServer;
 import com.sanjay.taskqueue.service.TaskRecoveryService;
+import com.sanjay.taskqueue.worker.TaskHandlerRegistry;
 import com.sanjay.taskqueue.worker.Worker;
 
 import java.util.ArrayList;
@@ -21,6 +24,7 @@ public class Main {
 
         TaskRepository repository = new TaskRepository();
         TaskQueue queue = new TaskQueue();
+        TaskHandlerRegistry handlers = TaskHandlerRegistry.withDefaults();
 
         // Restore tasks that were waiting when the application stopped.
         List<Task> queuedTasks = repository.findByStatus(TaskStatus.QUEUED);
@@ -33,19 +37,8 @@ public class Main {
                 "Recovered " + queuedTasks.size() + " queued tasks."
         );
 
-        // RETRYING tasks can safely be returned to the queue.
-        List<Task> retryingTasks =
-                repository.findByStatus(TaskStatus.RETRYING);
-
-        for (Task task : retryingTasks) {
-            task.setStatus(TaskStatus.QUEUED);
-            repository.updateStatus(task);
-            queue.addTask(task);
-        }
-
-        System.out.println(
-                "Recovered " + retryingTasks.size() + " retrying tasks."
-        );
+        // RETRYING tasks are NOT handled here anymore: RetryPoller moves
+        // them back to QUEUED once their next_run_at time has passed.
 
         int interruptedExecutions =
                 repository.recoverInterruptedExecutions();
@@ -75,6 +68,10 @@ public class Main {
 
         recoveryService.start();
 
+        RetryPoller retryPoller = new RetryPoller(repository, queue);
+
+        retryPoller.start();
+
         ExecutorService executor =
                 Executors.newFixedThreadPool(3);
 
@@ -85,7 +82,8 @@ public class Main {
                     new Worker(
                             "Worker-" + i,
                             queue,
-                            repository
+                            repository,
+                            handlers
                     )
             );
         }
@@ -140,6 +138,12 @@ public class Main {
 
                     System.out.println("Stopping recovery service...");
                     recoveryService.stop();
+
+                    System.out.println("Stopping retry poller...");
+                    retryPoller.stop();
+
+                    // Last: nothing should use the DB after this.
+                    Database.close();
 
                     System.out.println(
                             "Task Queue System stopped."
