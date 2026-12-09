@@ -195,6 +195,67 @@ public class TaskRepository {
         }
     }
 
+    
+public void scheduleRetry(Task task, long delaySeconds) {
+    String sql = """
+            UPDATE tasks
+            SET status = 'RETRYING',
+                retry_count = ?,
+                next_run_at = CURRENT_TIMESTAMP
+                    + (? * INTERVAL '1 second'),
+                locked_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """;
+
+    try (Connection connection = DatabaseConnection.getConnection();
+         PreparedStatement statement = connection.prepareStatement(sql)) {
+
+        statement.setInt(1, task.getRetryCount());
+        statement.setLong(2, delaySeconds);
+        statement.setObject(3, task.getId());
+
+        statement.executeUpdate();
+    } catch (SQLException e) {
+        throw new RuntimeException("Failed to schedule retry", e);
+    }
+}
+
+public List<Task> claimDueRetries() {
+    String sql = """
+            UPDATE tasks
+            SET status = 'QUEUED',
+                next_run_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id IN (
+                SELECT id
+                FROM tasks
+                WHERE status = 'RETRYING'
+                AND (next_run_at IS NULL
+                     OR next_run_at <= CURRENT_TIMESTAMP)
+                FOR UPDATE SKIP LOCKED
+            )
+            RETURNING id, name, idempotency_key, priority, status,
+                      retry_count, max_retries
+            """;
+
+    List<Task> tasks = new ArrayList<>();
+
+    try (Connection connection = DatabaseConnection.getConnection();
+         PreparedStatement statement = connection.prepareStatement(sql);
+         ResultSet resultSet = statement.executeQuery()) {
+
+        while (resultSet.next()) {
+            tasks.add(mapTask(resultSet));
+        }
+    } catch (SQLException e) {
+        throw new RuntimeException("Failed to claim due retries", e);
+    }
+
+    return tasks;
+}
+
+
     public int recoverStuckTasks(int timeoutSeconds) {
         String sql = """
                 UPDATE tasks
