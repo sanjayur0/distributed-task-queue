@@ -760,6 +760,52 @@ public List<Task> claimDueRetries() {
         }
     }
 
+    
+public void failTaskToDeadLetterQueue(Task task, String reason) {
+    String updateSql = """
+            UPDATE tasks
+            SET status = 'FAILED',
+                retry_count = ?,
+                locked_at = NULL,
+                next_run_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """;
+
+    String insertSql = """
+            INSERT INTO dead_letter_tasks
+            (id, task_id, name, failure_reason, retry_count)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (task_id) DO NOTHING
+            """;
+
+    try (Connection connection = Database.getConnection()) {
+        connection.setAutoCommit(false);
+
+        try (PreparedStatement update = connection.prepareStatement(updateSql);
+             PreparedStatement insert = connection.prepareStatement(insertSql)) {
+
+            update.setInt(1, task.getRetryCount());
+            update.setObject(2, task.getId());
+            update.executeUpdate();
+
+            insert.setObject(1, UUID.randomUUID());
+            insert.setObject(2, task.getId());
+            insert.setString(3, task.getName());
+            insert.setString(4, reason);
+            insert.setInt(5, task.getRetryCount());
+            insert.executeUpdate();
+
+            connection.commit();
+        } catch (SQLException e) {
+            connection.rollback();
+            throw e;
+        }
+    } catch (SQLException e) {
+        throw new RuntimeException("Failed to move task to DLQ", e);
+    }
+}
+
     private Task mapTask(ResultSet resultSet) throws SQLException {
         return new Task(
                 (UUID) resultSet.getObject("id"),
