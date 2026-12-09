@@ -71,11 +71,18 @@ CREATE INDEX idx_dead_letter_task_id
 CREATE INDEX idx_tasks_status
     ON public.tasks USING btree (status);
 
+CREATE INDEX idx_tasks_retrying_next_run
+    ON public.tasks (next_run_at)
+    WHERE status = 'RETRYING';
+
 
 ALTER TABLE ONLY public.dead_letter_tasks
     ADD CONSTRAINT fk_dead_letter_task
     FOREIGN KEY (task_id)
-    REFERENCES public.tasks(id);
+    REFERENCES public.tasks(id); 
+
+ALTER TABLE public.tasks
+    ADD COLUMN next_run_at timestamp without time zone;
 
 ALTER TABLE ONLY public.task_executions
     ADD CONSTRAINT fk_task_execution
