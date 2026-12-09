@@ -321,6 +321,51 @@ public class TaskRepository {
 
         return tasks;
     }
+    public List<Task> recoverStuckTasksAndFailExecutions(int timeoutSeconds) {
+    String sql = """
+            WITH stuck AS (
+                UPDATE tasks
+                SET status = 'QUEUED',
+                    locked_at = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE status = 'RUNNING'
+                AND locked_at IS NOT NULL
+                AND locked_at < CURRENT_TIMESTAMP
+                    - (? * INTERVAL '1 second')
+                RETURNING id, name, idempotency_key, priority, status,
+                          retry_count, max_retries
+            ),
+            failed AS (
+                UPDATE task_executions e
+                SET status = 'FAILED'
+                FROM stuck s
+                WHERE e.task_id = s.id
+                AND e.status = 'RUNNING'
+            )
+            SELECT id, name, idempotency_key, priority, status,
+                   retry_count, max_retries
+            FROM stuck
+            """;
+
+    List<Task> tasks = new ArrayList<>();
+
+    try (Connection connection = DatabaseConnection.getConnection();
+         PreparedStatement statement = connection.prepareStatement(sql)) {
+
+        statement.setInt(1, timeoutSeconds);
+
+        try (ResultSet resultSet = statement.executeQuery()) {
+            while (resultSet.next()) {
+                tasks.add(mapTask(resultSet));
+            }
+        }
+    } catch (SQLException e) {
+        throw new RuntimeException(
+                "Failed to recover stuck tasks", e);
+    }
+
+    return tasks;
+   }
 
     public int recoverStuckTask(UUID taskId, int timeoutSeconds) {
         String sql = """
