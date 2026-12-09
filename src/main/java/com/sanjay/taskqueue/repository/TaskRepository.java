@@ -629,20 +629,51 @@ public List<Task> claimDueRetries() {
     }
 
     public boolean deleteFromDeadLetterQueue(UUID dlqId) {
-        String sql = """
-                DELETE FROM dead_letter_tasks
-                WHERE id = ?
-                """;
+    String deleteSql = """
+            DELETE FROM dead_letter_tasks
+            WHERE id = ?
+            RETURNING task_id
+            """;
 
-        try (Connection connection = Database.getConnection();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
+    String cancelSql = """
+            UPDATE tasks
+            SET status = 'CANCELLED',
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            AND status = 'FAILED'
+            """;
 
-            statement.setObject(1, dlqId);
-            return statement.executeUpdate() == 1;
+    try (Connection connection = Database.getConnection()) {
+        connection.setAutoCommit(false);
+
+        try (PreparedStatement delete = connection.prepareStatement(deleteSql);
+             PreparedStatement cancel = connection.prepareStatement(cancelSql)) {
+
+            delete.setObject(1, dlqId);
+
+            UUID taskId;
+
+            try (ResultSet resultSet = delete.executeQuery()) {
+                if (!resultSet.next()) {
+                    connection.rollback();
+                    return false;
+                }
+                taskId = (UUID) resultSet.getObject("task_id");
+            }
+
+            cancel.setObject(1, taskId);
+            cancel.executeUpdate();
+
+            connection.commit();
+            return true;
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to delete DLQ task", e);
+            connection.rollback();
+            throw e;
         }
+    } catch (SQLException e) {
+        throw new RuntimeException("Failed to delete DLQ task", e);
     }
+}
 
     public UUID findTaskIdFromDeadLetterQueue(UUID dlqId) {
         String sql = """
