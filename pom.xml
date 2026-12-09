@@ -27,12 +27,13 @@
             <version>42.7.8</version>
         </dependency>
 
-        <!-- Redis / Jedis -->
-        <dependency>
-            <groupId>redis.clients</groupId>
-            <artifactId>jedis</artifactId>
-            <version>6.0.0</version>
-        </dependency>
+        <!-- HikariCP -->
+       <dependency>
+            <groupId>com.zaxxer</groupId>
+            <artifactId>HikariCP</artifactId>
+            <version>6.3.0</version>
+       </dependency>
+
 
         <!-- JUnit -->
         <dependency>
