@@ -8,6 +8,7 @@ import com.sanjay.taskqueue.repository.DlqTask;
 import com.sanjay.taskqueue.repository.TaskRepository;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.sanjay.taskqueue.db.Database;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -17,6 +18,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
+import java.sql.Connection;
 
 public class TaskHttpServer {
     private final TaskRepository repository;
@@ -32,6 +34,7 @@ public class TaskHttpServer {
         server = HttpServer.create(new InetSocketAddress(8080), 0);
         server.createContext("/tasks", this::handleTasks);
         server.createContext("/dlq", this::handleDlq);
+        server.createContext("/health", this::handleHealth);
         server.start();
         System.out.println("HTTP server started on port 8080");
     }
@@ -327,6 +330,21 @@ public class TaskHttpServer {
                 task.getRetryCount(),
                 task.getStatus()
         ).replace("\n", "");
+    }
+
+    private void handleHealth(HttpExchange exchange) throws IOException {
+        try (Connection connection = Database.getConnection()) {
+            boolean dbUp = connection.isValid(2);
+
+            sendResponse(
+                    exchange,
+                    dbUp ? 200 : 503,
+                    "{\"status\":\"" + (dbUp ? "UP" : "DOWN")
+                            + "\",\"queueSize\":" + queue.size() + "}"
+            );
+        } catch (Exception e) {
+            sendResponse(exchange, 503, "{\"status\":\"DOWN\"}");
+        }
     }
 
     private String dlqTaskToJson(DlqTask task) {
