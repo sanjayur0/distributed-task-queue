@@ -15,6 +15,7 @@ public class Worker implements Runnable {
     private final String workerName;
     private final TaskQueue queue;
     private final TaskRepository repository;
+    private final TaskHandlerRegistry handlers;
 
     private volatile boolean running = true;
 
@@ -28,11 +29,13 @@ public class Worker implements Runnable {
     public Worker(
             String workerName,
             TaskQueue queue,
-            TaskRepository repository) {
+            TaskRepository repository,
+            TaskHandlerRegistry handlers) {
 
         this.workerName = workerName;
         this.queue = queue;
         this.repository = repository;
+        this.handlers = handlers;
     }
 
     public void shutdown() {
@@ -144,14 +147,9 @@ public class Worker implements Runnable {
 
                 startHeartbeat(task);
 
-                Thread.sleep(60000);
-
-                boolean success =
-                        !task.getName().equalsIgnoreCase("FailTask");
-
-                if (!success) {
-                    throw new RuntimeException("Task failed");
-                }
+                // Runs the registered handler for this task name.
+                // Throws if the handler fails or no handler is registered.
+                handlers.handle(task);
 
                 repository.markTaskExecutionCompleted(
                         task.getId(),
@@ -199,6 +197,8 @@ public class Worker implements Runnable {
                                 + task.getId()
                                 + " | Attempt: "
                                 + attemptNumber
+                                + " | Reason: "
+                                + e.getMessage()
                 );
 
                 try {
@@ -267,47 +267,45 @@ public class Worker implements Runnable {
         }
     }
 
+    private void handleFailure(Task task) {
 
-private void handleFailure(Task task) {
-
-    task.incrementRetryCount();
-
-    System.out.println(
-            task.getName()
-                    + " failed. Retry count: "
-                    + task.getRetryCount()
-    );
-
-    if (task.getRetryCount() <= task.getMaxRetries()) {
-
-        // Exponential backoff: 2s, 4s, 8s
-        long delaySeconds =
-                (long) Math.pow(2, task.getRetryCount() - 1) * 2;
-
-        task.setStatus(TaskStatus.RETRYING);
-        repository.scheduleRetry(task, delaySeconds);
+        task.incrementRetryCount();
 
         System.out.println(
                 task.getName()
-                        + " will be retried after "
-                        + delaySeconds
-                        + " seconds."
+                        + " failed. Retry count: "
+                        + task.getRetryCount()
         );
 
-    } else {
+        if (task.getRetryCount() <= task.getMaxRetries()) {
 
-        task.setStatus(TaskStatus.FAILED);
-        repository.updateStatus(task);
+            // Exponential backoff: 2s, 4s, 8s
+            long delaySeconds =
+                    (long) Math.pow(2, task.getRetryCount() - 1) * 2;
 
-        repository.moveToDeadLetterQueue(
-                task,
-                "Maximum retry attempts exceeded"
-        );
+            task.setStatus(TaskStatus.RETRYING);
+            repository.scheduleRetry(task, delaySeconds);
 
-        System.out.println(
-                task.getName() + " permanently failed."
-        );
+            System.out.println(
+                    task.getName()
+                            + " will be retried after "
+                            + delaySeconds
+                            + " seconds."
+            );
+
+        } else {
+
+            task.setStatus(TaskStatus.FAILED);
+
+            // One transaction: status FAILED + DLQ row
+            repository.failTaskToDeadLetterQueue(
+                    task,
+                    "Maximum retry attempts exceeded"
+            );
+
+            System.out.println(
+                    task.getName() + " permanently failed."
+            );
+        }
     }
-}
-
 }
