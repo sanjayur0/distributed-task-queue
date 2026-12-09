@@ -267,64 +267,47 @@ public class Worker implements Runnable {
         }
     }
 
-    private void handleFailure(Task task) {
 
-        task.incrementRetryCount();
+private void handleFailure(Task task) {
+
+    task.incrementRetryCount();
+
+    System.out.println(
+            task.getName()
+                    + " failed. Retry count: "
+                    + task.getRetryCount()
+    );
+
+    if (task.getRetryCount() <= task.getMaxRetries()) {
+
+        // Exponential backoff: 2s, 4s, 8s
+        long delaySeconds =
+                (long) Math.pow(2, task.getRetryCount() - 1) * 2;
+
+        task.setStatus(TaskStatus.RETRYING);
+        repository.scheduleRetry(task, delaySeconds);
 
         System.out.println(
                 task.getName()
-                        + " failed. Retry count: "
-                        + task.getRetryCount()
+                        + " will be retried after "
+                        + delaySeconds
+                        + " seconds."
         );
 
-        if (task.getRetryCount() <= task.getMaxRetries()) {
+    } else {
 
-            task.setStatus(TaskStatus.RETRYING);
-            repository.updateStatus(task);
+        task.setStatus(TaskStatus.FAILED);
+        repository.updateStatus(task);
 
-            long delay =
-                    (long) Math.pow(
-                            2,
-                            task.getRetryCount() - 1
-                    ) * 2000;
+        repository.moveToDeadLetterQueue(
+                task,
+                "Maximum retry attempts exceeded"
+        );
 
-            System.out.println(
-                    task.getName()
-                            + " will be retried after "
-                            + (delay / 1000)
-                            + " seconds."
-            );
-
-            try {
-                Thread.sleep(delay);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-
-                System.out.println(
-                        workerName
-                                + " interrupted during retry delay."
-                );
-
-                return;
-            }
-
-            if (running) {
-                queue.addTask(task);
-            }
-
-        } else {
-
-            task.setStatus(TaskStatus.FAILED);
-            repository.updateStatus(task);
-
-            repository.moveToDeadLetterQueue(
-                    task,
-                    "Maximum retry attempts exceeded"
-            );
-
-            System.out.println(
-                    task.getName() + " permanently failed."
-            );
-        }
+        System.out.println(
+                task.getName() + " permanently failed."
+        );
     }
+}
+
 }
