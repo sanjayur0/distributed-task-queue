@@ -1,6 +1,6 @@
 package com.sanjay.taskqueue.repository;
 
-import com.sanjay.taskqueue.db.DatabaseConnection;
+import com.sanjay.taskqueue.db.Database;
 import com.sanjay.taskqueue.model.Task;
 import com.sanjay.taskqueue.model.TaskPriority;
 import com.sanjay.taskqueue.model.TaskStatus;
@@ -22,7 +22,7 @@ public class TaskRepository {
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setObject(1, task.getId());
@@ -47,7 +47,7 @@ public class TaskRepository {
                 WHERE id = ?
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setObject(1, id);
@@ -71,7 +71,7 @@ public class TaskRepository {
                 WHERE idempotency_key = ?
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setString(1, idempotencyKey);
@@ -104,7 +104,7 @@ public class TaskRepository {
                 WHERE id = ?
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setString(1, task.getPriority().name());
@@ -134,7 +134,7 @@ public class TaskRepository {
                 WHERE id = ?
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setString(1, task.getStatus().name());
@@ -158,7 +158,7 @@ public class TaskRepository {
                 AND status IN ('QUEUED', 'RETRYING')
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setObject(1, taskId);
@@ -177,7 +177,7 @@ public class TaskRepository {
                 AND status = 'RUNNING'
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setObject(1, taskId);
@@ -208,7 +208,7 @@ public void scheduleRetry(Task task, long delaySeconds) {
             WHERE id = ?
             """;
 
-    try (Connection connection = DatabaseConnection.getConnection();
+    try (Connection connection = Database.getConnection();
          PreparedStatement statement = connection.prepareStatement(sql)) {
 
         statement.setInt(1, task.getRetryCount());
@@ -241,7 +241,7 @@ public List<Task> claimDueRetries() {
 
     List<Task> tasks = new ArrayList<>();
 
-    try (Connection connection = DatabaseConnection.getConnection();
+    try (Connection connection = Database.getConnection();
          PreparedStatement statement = connection.prepareStatement(sql);
          ResultSet resultSet = statement.executeQuery()) {
 
@@ -268,7 +268,7 @@ public List<Task> claimDueRetries() {
                     - (? * INTERVAL '1 second')
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setInt(1, timeoutSeconds);
@@ -285,7 +285,7 @@ public List<Task> claimDueRetries() {
                 WHERE id = ?
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setObject(1, taskId);
@@ -311,7 +311,7 @@ public List<Task> claimDueRetries() {
 
         List<Task> tasks = new ArrayList<>();
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql);
              ResultSet resultSet = statement.executeQuery()) {
 
@@ -336,7 +336,7 @@ public List<Task> claimDueRetries() {
 
         List<Task> tasks = new ArrayList<>();
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setString(1, status.name());
@@ -368,7 +368,7 @@ public List<Task> claimDueRetries() {
 
         List<Task> tasks = new ArrayList<>();
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql);
              ResultSet resultSet = statement.executeQuery()) {
 
@@ -410,7 +410,7 @@ public List<Task> claimDueRetries() {
 
     List<Task> tasks = new ArrayList<>();
 
-    try (Connection connection = DatabaseConnection.getConnection();
+    try (Connection connection = Database.getConnection();
          PreparedStatement statement = connection.prepareStatement(sql)) {
 
         statement.setInt(1, timeoutSeconds);
@@ -441,7 +441,7 @@ public List<Task> claimDueRetries() {
                     - (? * INTERVAL '1 second')
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setObject(1, taskId);
@@ -461,7 +461,7 @@ public List<Task> claimDueRetries() {
                 WHERE status = 'RUNNING'
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             return statement.executeUpdate();
@@ -478,7 +478,7 @@ public List<Task> claimDueRetries() {
                 VALUES (?, ?, ?, ?, ?)
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setObject(1, UUID.randomUUID());
@@ -503,7 +503,7 @@ public List<Task> claimDueRetries() {
                 AND status IN ('QUEUED', 'RETRYING')
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setObject(1, taskId);
@@ -523,7 +523,7 @@ public List<Task> claimDueRetries() {
 
         List<DlqTask> tasks = new ArrayList<>();
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql);
              ResultSet resultSet = statement.executeQuery()) {
 
@@ -571,7 +571,7 @@ public List<Task> claimDueRetries() {
                 WHERE id = ?
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection()) {
+        try (Connection connection = Database.getConnection()) {
             connection.setAutoCommit(false);
 
             UUID taskId;
@@ -634,7 +634,7 @@ public List<Task> claimDueRetries() {
                 WHERE id = ?
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setObject(1, dlqId);
@@ -651,7 +651,7 @@ public List<Task> claimDueRetries() {
                 WHERE id = ?
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setObject(1, dlqId);
@@ -680,7 +680,7 @@ public List<Task> claimDueRetries() {
                 DO NOTHING
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setObject(1, taskId);
@@ -701,7 +701,7 @@ public List<Task> claimDueRetries() {
                 AND attempt_number = ?
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setObject(1, taskId);
@@ -728,7 +728,7 @@ public List<Task> claimDueRetries() {
                 AND attempt_number = ?
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection = Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setObject(1, taskId);
@@ -748,7 +748,7 @@ public List<Task> claimDueRetries() {
                 AND attempt_number = ?
                 """;
 
-        try (Connection connection = DatabaseConnection.getConnection();
+        try (Connection connection =Database.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
 
             statement.setObject(1, taskId);
