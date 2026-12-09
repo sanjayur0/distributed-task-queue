@@ -5,8 +5,6 @@
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 
-
-
 CREATE TABLE public.dead_letter_tasks (
     id uuid NOT NULL,
     task_id uuid NOT NULL,
@@ -15,7 +13,6 @@ CREATE TABLE public.dead_letter_tasks (
     retry_count integer NOT NULL,
     created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP NOT NULL
 );
-
 
 
 CREATE TABLE public.task_executions (
@@ -28,7 +25,6 @@ CREATE TABLE public.task_executions (
 );
 
 
-
 CREATE TABLE public.tasks (
     id uuid NOT NULL,
     name character varying(255) NOT NULL,
@@ -39,9 +35,9 @@ CREATE TABLE public.tasks (
     updated_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     locked_at timestamp without time zone,
     priority character varying(20) DEFAULT 'MEDIUM'::character varying NOT NULL,
-    idempotency_key character varying(255)
+    idempotency_key character varying(255),
+    next_run_at timestamp without time zone
 );
-
 
 
 ALTER TABLE ONLY public.dead_letter_tasks
@@ -64,7 +60,6 @@ ALTER TABLE ONLY public.tasks
     ADD CONSTRAINT unique_task_idempotency_key UNIQUE (idempotency_key);
 
 
-
 CREATE INDEX idx_dead_letter_task_id
     ON public.dead_letter_tasks USING btree (task_id);
 
@@ -79,14 +74,10 @@ CREATE INDEX idx_tasks_retrying_next_run
 ALTER TABLE ONLY public.dead_letter_tasks
     ADD CONSTRAINT fk_dead_letter_task
     FOREIGN KEY (task_id)
-    REFERENCES public.tasks(id); 
-
-ALTER TABLE public.tasks
-    ADD COLUMN next_run_at timestamp without time zone;
+    REFERENCES public.tasks(id);
 
 ALTER TABLE ONLY public.task_executions
     ADD CONSTRAINT fk_task_execution
     FOREIGN KEY (task_id)
     REFERENCES public.tasks(id)
     ON DELETE CASCADE;
-
