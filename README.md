@@ -27,7 +27,6 @@ PostgreSQL is the source of truth. The in-memory queue is rebuilt from the datab
 - PostgreSQL (JDBC driver 42.7.8)
 - HikariCP (connection pool)
 - Java built-in `com.sun.net.httpserver.HttpServer`
-- JUnit 5
 
 ## Architecture
 
@@ -90,9 +89,6 @@ src/main/java/com/sanjay/taskqueue
     ├── TaskHandler.java           # Interface: what a task does
     ├── TaskHandlerRegistry.java   # Maps task name -> handler
     └── Worker.java
-src/test/java/com/sanjay/taskqueue
-├── queue/TaskQueueTest.java
-└── worker/TaskHandlerRegistryTest.java
 ```
 
 ## Task Lifecycle
@@ -214,11 +210,10 @@ The connection pool has a maximum of 10 connections.
 export DB_PASSWORD="your_password"
 ```
 
-## Build, Test and Run
+## Build and Run
 
 ```bash
 mvn clean package     # build
-mvn clean test        # run tests
 ```
 
 Run `com.sanjay.taskqueue.Main` from your IDE or with `java`. The server listens on `http://localhost:8080`.
@@ -261,21 +256,25 @@ curl -X DELETE "http://localhost:8080/tasks/<task-id>"
 
 Response codes: `201` created, `200` OK/existing, `400` invalid input, `404` not found, `409` invalid state, `503` unhealthy, `500` internal error.
 
-### Trying the failure path
+## Manual Verification
+
+Automated tests have not been added yet. To check that the system works end to end, start the application and run:
 
 ```bash
-curl -X POST "http://localhost:8080/tasks?name=FailTask&idempotencyKey=fail-001"
+curl http://localhost:8080/health
+curl -X POST "http://localhost:8080/tasks?name=SendEmail&idempotencyKey=t1"
+curl -X POST "http://localhost:8080/tasks?name=FailTask&idempotencyKey=t2"
+curl http://localhost:8080/tasks
+curl http://localhost:8080/dlq
 ```
 
-The task goes `RETRYING` three times (2s, 4s, 8s delays) and then appears in `GET /dlq`.
+Expected behaviour:
 
-## Testing
-
-```bash
-mvn clean test
-```
-
-Unit tests cover queue ordering and the handler registry. Repository and end-to-end tests need a PostgreSQL instance and are not included yet.
+- `/health` returns `{"status":"UP", ...}`.
+- The `SendEmail` task reaches `COMPLETED` after about 3 seconds.
+- The `FailTask` task goes `RETRYING` with a growing `retryCount` (delays of 2s, 4s and 8s) and, after 4 failed attempts, appears in `GET /dlq`.
+- `POST /dlq/{id}/retry` puts it back in the queue, and `DELETE /dlq/{id}` discards it (task becomes `CANCELLED`).
+- Submitting the same `idempotencyKey` twice returns the existing task instead of creating a new one.
 
 ## Limitations and Future Work
 
@@ -283,16 +282,17 @@ Unit tests cover queue ordering and the handler registry. Repository and end-to-
 - **Priority aging is approximate.** `PriorityBlockingQueue` only compares entries on insert and removal, so a time-based comparator can leave the heap order stale.
 - **The DLQ failure reason is generic.** It does not yet record the handler's actual exception message.
 - **JSON is built by hand.** A JSON library (such as Jackson) would be more robust.
+- **No automated tests yet.**
 - **No authentication.**
 - **Task input is only the name.** Tasks do not carry a payload yet.
 
 Planned improvements:
 
+- Automated unit and integration tests (JUnit, Testcontainers)
 - Redis-backed queue (sorted set or Redis Streams)
 - Task payloads and recorded failure reasons
 - Jackson for JSON, and JSON request bodies
 - Authentication and authorization
 - Docker and Docker Compose
 - Metrics and structured logging
-- Integration tests with Testcontainers
 - Database migration tooling
