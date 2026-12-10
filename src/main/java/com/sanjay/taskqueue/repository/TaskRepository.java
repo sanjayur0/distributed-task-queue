@@ -196,64 +196,64 @@ public class TaskRepository {
     }
 
     
-public void scheduleRetry(Task task, long delaySeconds) {
-    String sql = """
-            UPDATE tasks
-            SET status = 'RETRYING',
-                retry_count = ?,
-                next_run_at = CURRENT_TIMESTAMP
-                    + (? * INTERVAL '1 second'),
-                locked_at = NULL,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-            """;
-
-    try (Connection connection = Database.getConnection();
-         PreparedStatement statement = connection.prepareStatement(sql)) {
-
-        statement.setInt(1, task.getRetryCount());
-        statement.setLong(2, delaySeconds);
-        statement.setObject(3, task.getId());
-
-        statement.executeUpdate();
-    } catch (SQLException e) {
-        throw new RuntimeException("Failed to schedule retry", e);
-    }
-}
-
-public List<Task> claimDueRetries() {
-    String sql = """
-            UPDATE tasks
-            SET status = 'QUEUED',
-                next_run_at = NULL,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id IN (
-                SELECT id
-                FROM tasks
-                WHERE status = 'RETRYING'
-                AND (next_run_at IS NULL
-                     OR next_run_at <= CURRENT_TIMESTAMP)
-                FOR UPDATE SKIP LOCKED
-            )
-            RETURNING id, name, idempotency_key, priority, status,
-                      retry_count, max_retries
-            """;
-
-    List<Task> tasks = new ArrayList<>();
-
-    try (Connection connection = Database.getConnection();
-         PreparedStatement statement = connection.prepareStatement(sql);
-         ResultSet resultSet = statement.executeQuery()) {
-
-        while (resultSet.next()) {
-            tasks.add(mapTask(resultSet));
+    public void scheduleRetry(Task task, long delaySeconds) {
+        String sql = """
+                UPDATE tasks
+                SET status = 'RETRYING',
+                    retry_count = ?,
+                    next_run_at = CURRENT_TIMESTAMP
+                        + (? * INTERVAL '1 second'),
+                    locked_at = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """;
+    
+        try (Connection connection = Database.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+    
+            statement.setInt(1, task.getRetryCount());
+            statement.setLong(2, delaySeconds);
+            statement.setObject(3, task.getId());
+    
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to schedule retry", e);
         }
-    } catch (SQLException e) {
-        throw new RuntimeException("Failed to claim due retries", e);
     }
 
-    return tasks;
-}
+    public List<Task> claimDueRetries() {
+        String sql = """
+                UPDATE tasks
+                SET status = 'QUEUED',
+                    next_run_at = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id IN (
+                    SELECT id
+                    FROM tasks
+                    WHERE status = 'RETRYING'
+                    AND (next_run_at IS NULL
+                         OR next_run_at <= CURRENT_TIMESTAMP)
+                    FOR UPDATE SKIP LOCKED
+                )
+                RETURNING id, name, idempotency_key, priority, status,
+                          retry_count, max_retries
+                """;
+    
+        List<Task> tasks = new ArrayList<>();
+    
+        try (Connection connection = Database.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql);
+             ResultSet resultSet = statement.executeQuery()) {
+    
+            while (resultSet.next()) {
+                tasks.add(mapTask(resultSet));
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to claim due retries", e);
+        }
+    
+        return tasks;
+    }
 
 
     public int recoverStuckTasks(int timeoutSeconds) {
@@ -382,50 +382,51 @@ public List<Task> claimDueRetries() {
 
         return tasks;
     }
+    
     public List<Task> recoverStuckTasksAndFailExecutions(int timeoutSeconds) {
-    String sql = """
-            WITH stuck AS (
-                UPDATE tasks
-                SET status = 'QUEUED',
-                    locked_at = NULL,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE status = 'RUNNING'
-                AND locked_at IS NOT NULL
-                AND locked_at < CURRENT_TIMESTAMP
-                    - (? * INTERVAL '1 second')
-                RETURNING id, name, idempotency_key, priority, status,
-                          retry_count, max_retries
-            ),
-            failed AS (
-                UPDATE task_executions e
-                SET status = 'FAILED'
-                FROM stuck s
-                WHERE e.task_id = s.id
-                AND e.status = 'RUNNING'
-            )
-            SELECT id, name, idempotency_key, priority, status,
-                   retry_count, max_retries
-            FROM stuck
-            """;
-
-    List<Task> tasks = new ArrayList<>();
-
-    try (Connection connection = Database.getConnection();
-         PreparedStatement statement = connection.prepareStatement(sql)) {
-
-        statement.setInt(1, timeoutSeconds);
-
-        try (ResultSet resultSet = statement.executeQuery()) {
-            while (resultSet.next()) {
-                tasks.add(mapTask(resultSet));
+        String sql = """
+                WITH stuck AS (
+                    UPDATE tasks
+                    SET status = 'QUEUED',
+                        locked_at = NULL,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE status = 'RUNNING'
+                    AND locked_at IS NOT NULL
+                    AND locked_at < CURRENT_TIMESTAMP
+                        - (? * INTERVAL '1 second')
+                    RETURNING id, name, idempotency_key, priority, status,
+                              retry_count, max_retries
+                ),
+                failed AS (
+                    UPDATE task_executions e
+                    SET status = 'FAILED'
+                    FROM stuck s
+                    WHERE e.task_id = s.id
+                    AND e.status = 'RUNNING'
+                )
+                SELECT id, name, idempotency_key, priority, status,
+                       retry_count, max_retries
+                FROM stuck
+                """;
+    
+        List<Task> tasks = new ArrayList<>();
+    
+        try (Connection connection = Database.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+    
+            statement.setInt(1, timeoutSeconds);
+    
+            try (ResultSet resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    tasks.add(mapTask(resultSet));
+                }
             }
+        } catch (SQLException e) {
+            throw new RuntimeException(
+                    "Failed to recover stuck tasks", e);
         }
-    } catch (SQLException e) {
-        throw new RuntimeException(
-                "Failed to recover stuck tasks", e);
-    }
-
-    return tasks;
+    
+        return tasks;
    }
 
     public int recoverStuckTask(UUID taskId, int timeoutSeconds) {
@@ -629,51 +630,51 @@ public List<Task> claimDueRetries() {
     }
 
     public boolean deleteFromDeadLetterQueue(UUID dlqId) {
-    String deleteSql = """
-            DELETE FROM dead_letter_tasks
-            WHERE id = ?
-            RETURNING task_id
-            """;
-
-    String cancelSql = """
-            UPDATE tasks
-            SET status = 'CANCELLED',
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-            AND status = 'FAILED'
-            """;
-
-    try (Connection connection = Database.getConnection()) {
-        connection.setAutoCommit(false);
-
-        try (PreparedStatement delete = connection.prepareStatement(deleteSql);
-             PreparedStatement cancel = connection.prepareStatement(cancelSql)) {
-
-            delete.setObject(1, dlqId);
-
-            UUID taskId;
-
-            try (ResultSet resultSet = delete.executeQuery()) {
-                if (!resultSet.next()) {
-                    connection.rollback();
-                    return false;
+        String deleteSql = """
+                DELETE FROM dead_letter_tasks
+                WHERE id = ?
+                RETURNING task_id
+                """;
+    
+        String cancelSql = """
+                UPDATE tasks
+                SET status = 'CANCELLED',
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                AND status = 'FAILED'
+                """;
+    
+        try (Connection connection = Database.getConnection()) {
+            connection.setAutoCommit(false);
+    
+            try (PreparedStatement delete = connection.prepareStatement(deleteSql);
+                 PreparedStatement cancel = connection.prepareStatement(cancelSql)) {
+    
+                delete.setObject(1, dlqId);
+    
+                UUID taskId;
+    
+                try (ResultSet resultSet = delete.executeQuery()) {
+                    if (!resultSet.next()) {
+                        connection.rollback();
+                        return false;
+                    }
+                    taskId = (UUID) resultSet.getObject("task_id");
                 }
-                taskId = (UUID) resultSet.getObject("task_id");
+    
+                cancel.setObject(1, taskId);
+                cancel.executeUpdate();
+    
+                connection.commit();
+                return true;
+            } catch (SQLException e) {
+                connection.rollback();
+                throw e;
             }
-
-            cancel.setObject(1, taskId);
-            cancel.executeUpdate();
-
-            connection.commit();
-            return true;
         } catch (SQLException e) {
-            connection.rollback();
-            throw e;
+            throw new RuntimeException("Failed to delete DLQ task", e);
         }
-    } catch (SQLException e) {
-        throw new RuntimeException("Failed to delete DLQ task", e);
     }
-}
 
     public UUID findTaskIdFromDeadLetterQueue(UUID dlqId) {
         String sql = """
@@ -792,50 +793,50 @@ public List<Task> claimDueRetries() {
     }
 
     
-public void failTaskToDeadLetterQueue(Task task, String reason) {
-    String updateSql = """
-            UPDATE tasks
-            SET status = 'FAILED',
-                retry_count = ?,
-                locked_at = NULL,
-                next_run_at = NULL,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-            """;
-
-    String insertSql = """
-            INSERT INTO dead_letter_tasks
-            (id, task_id, name, failure_reason, retry_count)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT (task_id) DO NOTHING
-            """;
-
-    try (Connection connection = Database.getConnection()) {
-        connection.setAutoCommit(false);
-
-        try (PreparedStatement update = connection.prepareStatement(updateSql);
-             PreparedStatement insert = connection.prepareStatement(insertSql)) {
-
-            update.setInt(1, task.getRetryCount());
-            update.setObject(2, task.getId());
-            update.executeUpdate();
-
-            insert.setObject(1, UUID.randomUUID());
-            insert.setObject(2, task.getId());
-            insert.setString(3, task.getName());
-            insert.setString(4, reason);
-            insert.setInt(5, task.getRetryCount());
-            insert.executeUpdate();
-
-            connection.commit();
+    public void failTaskToDeadLetterQueue(Task task, String reason) {
+        String updateSql = """
+                UPDATE tasks
+                SET status = 'FAILED',
+                    retry_count = ?,
+                    locked_at = NULL,
+                    next_run_at = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """;
+    
+        String insertSql = """
+                INSERT INTO dead_letter_tasks
+                (id, task_id, name, failure_reason, retry_count)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (task_id) DO NOTHING
+                """;
+    
+        try (Connection connection = Database.getConnection()) {
+            connection.setAutoCommit(false);
+    
+            try (PreparedStatement update = connection.prepareStatement(updateSql);
+                 PreparedStatement insert = connection.prepareStatement(insertSql)) {
+    
+                update.setInt(1, task.getRetryCount());
+                update.setObject(2, task.getId());
+                update.executeUpdate();
+    
+                insert.setObject(1, UUID.randomUUID());
+                insert.setObject(2, task.getId());
+                insert.setString(3, task.getName());
+                insert.setString(4, reason);
+                insert.setInt(5, task.getRetryCount());
+                insert.executeUpdate();
+    
+                connection.commit();
+            } catch (SQLException e) {
+                connection.rollback();
+                throw e;
+            }
         } catch (SQLException e) {
-            connection.rollback();
-            throw e;
+            throw new RuntimeException("Failed to move task to DLQ", e);
         }
-    } catch (SQLException e) {
-        throw new RuntimeException("Failed to move task to DLQ", e);
     }
-}
 
     private Task mapTask(ResultSet resultSet) throws SQLException {
         return new Task(
