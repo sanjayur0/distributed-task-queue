@@ -1,355 +1,298 @@
 # Distributed Task Queue
 
-A Java-based distributed task queue system using PostgreSQL and Redis.
+A Java background-job system backed by PostgreSQL. Tasks are submitted through an HTTP API, persisted in PostgreSQL, queued in memory by priority, executed by a pool of workers, retried with exponential backoff, and moved to a Dead Letter Queue (DLQ) when retries are exhausted.
 
-## Overview
-
-This project implements a task queue where tasks can be submitted through an HTTP API, stored persistently in PostgreSQL, queued for processing, executed by workers, retried after failures, and moved to a Dead Letter Queue (DLQ) when retries are exhausted.
-
-The system also includes recovery of stuck tasks so tasks are not permanently lost if a worker fails while processing them.
+PostgreSQL is the source of truth. The in-memory queue is rebuilt from the database on startup, and stuck tasks are recovered automatically, so tasks are not lost if a worker or the whole process dies.
 
 ## Features
 
-- Task creation through HTTP API
-- Task persistence using PostgreSQL
-- Redis-based task queue
-- Priority-based task processing
-- Multiple task statuses
-- Idempotency key support
-- Worker-based task execution
-- Automatic retry mechanism
-- Retry delay scheduling
-- Dead Letter Queue (DLQ)
-- Manual DLQ retry
-- Manual DLQ deletion
-- Task cancellation
-- Stuck task recovery
-- Task status filtering
-- REST-style HTTP endpoints
+- HTTP API to create, list, fetch and cancel tasks
+- Idempotent task creation via a unique idempotency key
+- Priority queue (HIGH / MEDIUM / LOW) with aging
+- Three worker threads with atomic task claiming in PostgreSQL
+- Pluggable task handlers, registered by task name
+- Per-attempt execution records to prevent duplicate runs
+- Heartbeat-based task locks (renewed every 10 seconds)
+- Exponential-backoff retries scheduled in the database (survive restarts)
+- Dead Letter Queue with manual retry and delete
+- Stuck-task recovery at runtime and on startup
+- Pooled database connections (HikariCP)
+- Health check endpoint
+- Graceful shutdown
 
 ## Tech Stack
 
 - Java 25
 - Maven
-- PostgreSQL
-- Redis
-- Jedis
+- PostgreSQL (JDBC driver 42.7.8)
+- HikariCP (connection pool)
+- Java built-in `com.sun.net.httpserver.HttpServer`
 - JUnit 5
-- Java HTTP Server
 
 ## Architecture
 
 ```text
-                Client
-                  |
-                  v
-           HTTP Task Server
-                  |
-          +-------+-------+
-          |               |
-          v               v
-      PostgreSQL         Redis
-          |               |
-          |               v
-          |          Task Queue
-          |               |
-          |               v
-          |            Worker
-          |               |
-          +-------+-------+
-                  |
-                  v
-             Task Status
+                    Client
+                      |
+                      v
+              TaskHttpServer (:8080)
+                      |
+          +-----------+-----------+
+          |                       |
+          v                       v
+     PostgreSQL            In-memory TaskQueue
+  (source of truth)        (PriorityBlockingQueue)
+          ^                       |
+          |                       v
+          |               Worker x3 (thread pool)
+          |                       |
+          |                       v
+          |              TaskHandlerRegistry
+          |            (runs the code for each task name)
+          |                       |
+          +---- claim / heartbeat / status updates
 
-Failed Task
-    |
-    v
-Retry Scheduler
-    |
-    v
-Redis Queue
-    |
-    v
-Worker
+RetryPoller (every 1s)
+    moves RETRYING tasks whose next_run_at has passed -> QUEUED -> queue
 
-Max Retries Exceeded
-    |
-    v
-Dead Letter Queue
-    |
-    +----> Retry
-    |
-    +----> Delete
+TaskRecoveryService (every 10s)
+    finds RUNNING tasks with a stale heartbeat (> 30s)
+    -> marks their execution FAILED, resets task to QUEUED -> queue
 
-Stuck Tasks
-    |
-    v
-Task Recovery Service
-    |
-    v
-Redis Queue
+Handler failure -> RETRYING (next_run_at = now + backoff)
+Retries exhausted -> FAILED + DLQ row (one transaction)
 ```
 
 ## Project Structure
 
 ```text
+sql/schema.sql
 src/main/java/com/sanjay/taskqueue
+├── Main.java                      # Startup, recovery, workers, shutdown hook
 ├── db
-│   ├── Database.java
-│   ├── DatabaseConnection.java
-│   └── DatabaseTest.java
-├── Main.java
+│   └── Database.java              # HikariCP pool (DB_URL / DB_USER / DB_PASSWORD)
 ├── model
 │   ├── Task.java
 │   ├── TaskPriority.java
 │   └── TaskStatus.java
 ├── queue
-│   └── TaskQueue.java
+│   └── TaskQueue.java             # In-memory priority queue with aging
 ├── repository
 │   ├── DlqTask.java
-│   └── TaskRepository.java
+│   └── TaskRepository.java        # All SQL access
 ├── scheduler
-│   └── RetryScheduler.java
+│   └── RetryPoller.java           # Re-queues retries when their delay has passed
 ├── server
 │   └── TaskHttpServer.java
 ├── service
 │   └── TaskRecoveryService.java
 └── worker
+    ├── TaskHandler.java           # Interface: what a task does
+    ├── TaskHandlerRegistry.java   # Maps task name -> handler
     └── Worker.java
+src/test/java/com/sanjay/taskqueue
+├── queue/TaskQueueTest.java
+└── worker/TaskHandlerRegistryTest.java
 ```
 
 ## Task Lifecycle
 
 ```text
-QUEUED
-  |
-  v
-RUNNING
-  |
-  +--------> COMPLETED
-  |
-  v
-RETRYING
-  |
-  +--------> QUEUED
-  |
-  +--------> FAILED
-                 |
-                 v
-                DLQ
+QUEUED ──> RUNNING ──> COMPLETED
+              |
+              v (handler threw)
+          RETRYING ──(next_run_at reached)──> QUEUED ──> RUNNING ...
+              |
+              v (retries exhausted)
+           FAILED ──> Dead Letter Queue
+
+QUEUED / RETRYING ──> CANCELLED   (DELETE /tasks/{id})
+FAILED ──> CANCELLED              (DELETE /dlq/{id}, operator discards it)
+FAILED ──> QUEUED                 (POST /dlq/{id}/retry)
 ```
 
-## Task Priority
+### Statuses
 
-Tasks support three priority levels:
+`QUEUED`, `RUNNING`, `RETRYING`, `COMPLETED`, `FAILED`, `CANCELLED`
 
-Priority	Value
-HIGH	          1
-MEDIUM	          2
-LOW	          3
+### Priorities
 
-Lower priority value means higher processing priority.
+| Priority | Value |
+|----------|-------|
+| HIGH     | 1     |
+| MEDIUM   | 2     |
+| LOW      | 3     |
 
-## Task Status
+A lower value is processed first. Within the same effective priority, older tasks go first. A task waiting in the queue is promoted by one level for every 20 seconds it waits, so LOW tasks are not starved.
 
-The system supports:
+## Task Handlers
 
-QUEUED
-RUNNING
-RETRYING
-COMPLETED
-FAILED
-CANCELLED
+A handler is the code that actually runs a task. Handlers are registered by task name (case-insensitive) in `TaskHandlerRegistry`:
 
-## Database Configuration
+```java
+registry.register("ResizeImage", task -> {
+    // do the work; throw any exception to signal failure
+});
+```
 
-The application requires PostgreSQL.
+Built-in demo handlers (`TaskHandlerRegistry.withDefaults()`):
 
-Default database configuration:
+| Task name   | Behaviour |
+|-------------|-----------|
+| `SendEmail` | Sleeps 3 seconds, then succeeds |
+| `FailTask`  | Always throws (use it to test retries and the DLQ) |
 
-Database: taskqueue
-User: postgres
+A task with a name that has no registered handler fails, is retried, and ends up in the DLQ.
 
-Set the database password:
+Handlers may run more than once for the same task (for example, after a crash and recovery), so they should be idempotent.
 
+## How It Works
+
+**Submitting.** `POST /tasks` validates `name`, `idempotencyKey` and the optional `priority` (default `MEDIUM`). If the idempotency key already exists, the existing task is returned with `200`. Otherwise the task is saved and queued, and `201` is returned. A unique constraint on `idempotency_key` also covers race conditions.
+
+**Executing.** Each worker takes a task from the queue, then:
+
+1. Claims the task with an atomic `UPDATE ... WHERE status IN ('QUEUED','RETRYING')`, so only one worker wins.
+2. Claims the attempt by inserting `(task_id, attempt_number)` into `task_executions` with `ON CONFLICT DO NOTHING`.
+3. Starts a heartbeat that refreshes `locked_at` every 10 seconds.
+4. Runs the registered handler.
+5. Marks the execution and task `COMPLETED`, or handles the failure.
+
+**Retries.** On failure the retry count is incremented. While `retryCount <= maxRetries` (default 3), the task is set to `RETRYING` with `next_run_at = now + 2^(retryCount-1) * 2` seconds (2s, 4s, 8s) and the worker immediately moves on. `RetryPoller` re-queues the task once `next_run_at` has passed. That is 1 initial attempt plus 3 retries, so 4 attempts in total. After that the task becomes `FAILED` and a DLQ row is inserted, both in one transaction.
+
+**Dead Letter Queue.**
+- *Retry* resets the task to `QUEUED` with `retry_count = 0`, deletes its execution history and its DLQ entry (one transaction), and re-queues it.
+- *Delete* removes the DLQ entry and marks the task `CANCELLED` (one transaction).
+
+**Recovery.**
+- *On startup*, `QUEUED` tasks are reloaded into the queue. Leftover `RUNNING` executions are marked `FAILED`, and `RUNNING` tasks are reset to `QUEUED`. `RETRYING` tasks are picked up by `RetryPoller`.
+- *At runtime*, `TaskRecoveryService` runs every 10 seconds. Any `RUNNING` task whose heartbeat is older than 30 seconds is reset to `QUEUED` and its `RUNNING` execution is marked `FAILED`, in one statement. The crashed attempt therefore counts as a failed attempt and follows the normal retry and DLQ path. Only the recovered tasks are re-queued.
+
+**Graceful shutdown.** A shutdown hook stops the HTTP server, signals the workers and waits up to 30 seconds for them, stops the recovery service and retry poller, and finally closes the connection pool.
+
+## Prerequisites
+
+- Java 25
+- Maven
+- PostgreSQL
+
+## Database Setup
+
+```bash
+createdb -U postgres taskqueue
+psql -U postgres -d taskqueue -f sql/schema.sql
+```
+
+| Table               | Purpose |
+|---------------------|---------|
+| `tasks`             | Task state: status, priority, retry counts, `locked_at`, `next_run_at`, idempotency key |
+| `task_executions`   | One row per `(task_id, attempt_number)`, unique to prevent duplicate attempts |
+| `dead_letter_tasks` | Tasks that exhausted retries, with a failure reason |
+
+If you have a database from an earlier version, add the retry column and index:
+
+```sql
+ALTER TABLE public.tasks
+    ADD COLUMN IF NOT EXISTS next_run_at timestamp without time zone;
+
+CREATE INDEX IF NOT EXISTS idx_tasks_retrying_next_run
+    ON public.tasks (next_run_at)
+    WHERE status = 'RETRYING';
+```
+
+### Configuration
+
+| Variable      | Default                                      | Notes |
+|---------------|----------------------------------------------|-------|
+| `DB_PASSWORD` | none (required)                              | PostgreSQL password |
+| `DB_URL`      | `jdbc:postgresql://localhost:5432/taskqueue` | JDBC URL |
+| `DB_USER`     | `postgres`                                   | PostgreSQL user |
+
+The connection pool has a maximum of 10 connections.
+
+```bash
 export DB_PASSWORD="your_password"
+```
 
-The application reads the password from the DB_PASSWORD environment variable.
+## Build, Test and Run
 
-## Redis
+```bash
+mvn clean package     # build
+mvn clean test        # run tests
+```
 
-The task queue uses Redis through Jedis.
+Run `com.sanjay.taskqueue.Main` from your IDE or with `java`. The server listens on `http://localhost:8080`.
 
-Make sure Redis is running before starting the application.
+## API Reference
 
-redis-server
+All responses are JSON.
 
-Verify Redis:
+### Tasks
 
-redis-cli ping
+| Method | Path | Description |
+|--------|------|-------------|
+| POST   | `/tasks?name=&idempotencyKey=&priority=` | Create a task (`name` and `idempotencyKey` required) |
+| GET    | `/tasks` | List all tasks |
+| GET    | `/tasks?status=QUEUED` | Filter by status |
+| GET    | `/tasks/{id}` | Get one task |
+| DELETE | `/tasks/{id}` | Cancel a task (only if `QUEUED` or `RETRYING`; otherwise `409`) |
 
-Expected:
-
-PONG
-Build
-mvn clean package
-
-Run tests:
-
-mvn clean test
-
-## Running the Application
-
-Set the database password:
-
-export DB_PASSWORD="your_password"
-
-Then run the application using Maven or your IDE.
-
-The HTTP server runs on:
-
-http://localhost:8080
-
-## API Endpoints
-
-
-### Create Task
-POST /tasks
-
-Example:
+```bash
 curl -X POST "http://localhost:8080/tasks?name=SendEmail&idempotencyKey=email-001&priority=HIGH"
-
-
-### Get All Tasks
-GET /tasks
-
-Example:
 curl "http://localhost:8080/tasks"
-
-
-### Filter Tasks by Status
-GET /tasks?status=QUEUED
-
-Example:
 curl "http://localhost:8080/tasks?status=COMPLETED"
-
-
-### Get Task
-GET /tasks/{id}
-
-Example:
 curl "http://localhost:8080/tasks/<task-id>"
-
-
-### Cancel Task
-DELETE /tasks/{id}
-
-Example:
 curl -X DELETE "http://localhost:8080/tasks/<task-id>"
+```
 
+### Dead Letter Queue
 
-## Dead Letter Queue
+| Method | Path | Description |
+|--------|------|-------------|
+| GET    | `/dlq` | List DLQ entries |
+| POST   | `/dlq/{id}/retry` | Requeue a failed task (`{id}` is the DLQ entry id) |
+| DELETE | `/dlq/{id}` | Discard a DLQ entry (task becomes `CANCELLED`) |
 
-### Get DLQ Tasks
-GET /dlq
+### Health
 
-Example:
-curl "http://localhost:8080/dlq"
+| Method | Path | Description |
+|--------|------|-------------|
+| GET    | `/health` | Checks the database; returns `{"status":"UP","queueSize":N}` or `503` |
 
+Response codes: `201` created, `200` OK/existing, `400` invalid input, `404` not found, `409` invalid state, `503` unhealthy, `500` internal error.
 
-### Retry DLQ Task
-POST /dlq/{id}/retry
+### Trying the failure path
 
-Example:
-curl -X POST "http://localhost:8080/dlq/<dlq-id>/retry"
+```bash
+curl -X POST "http://localhost:8080/tasks?name=FailTask&idempotencyKey=fail-001"
+```
 
-
-### Delete DLQ Task
-DELETE /dlq/{id}
-
-Example:
-curl -X DELETE "http://localhost:8080/dlq/<dlq-id>"
-
-## Idempotency
-
-Each task requires an idempotency key.
-
-If the same idempotency key is submitted multiple times, the system returns the existing task instead of creating duplicate tasks.
-
-Example:
-
-idempotencyKey=email-001
-
-Submitting the same key again does not create another task.
-
-## Retry Mechanism
-
-Failed tasks can be retried automatically.
-
-The task maintains:
-
-retryCount
-maxRetries
-
-The default maximum retry count is:
-
-3
-
-A retry can be scheduled with a delay before the task is placed back into the queue.
-
-## Dead Letter Queue
-
-When a task cannot be successfully processed after the configured number of retries, it is moved to the Dead Letter Queue.
-
-The DLQ allows operators to:
-
-Inspect failed tasks
-Retry failed tasks
-Delete failed tasks
-Task Recovery
-
-The TaskRecoveryService periodically checks for tasks that have remained in the running state longer than the configured timeout.
-
-Such tasks are recovered and placed back into the queue.
-
-This protects against tasks becoming permanently stuck when a worker fails unexpectedly.
-
-## Database Persistence
-
-PostgreSQL stores task information including:
-
-Task ID
-Task name
-Idempotency key
-Priority
-Status
-Retry count
-Maximum retries
-
-DLQ information is also persisted.
+The task goes `RETRYING` three times (2s, 4s, 8s delays) and then appears in `GET /dlq`.
 
 ## Testing
 
-Run:
-
+```bash
 mvn clean test
+```
 
-The project currently passes the Maven test/build verification.
+Unit tests cover queue ordering and the handler registry. Repository and end-to-end tests need a PostgreSQL instance and are not included yet.
 
+## Limitations and Future Work
 
-## Future Improvements
+- **The queue is in memory.** Multiple application instances would each have their own queue (database claiming still prevents double execution). Moving the queue to Redis would make the system truly distributed.
+- **Priority aging is approximate.** `PriorityBlockingQueue` only compares entries on insert and removal, so a time-based comparator can leave the heap order stale.
+- **The DLQ failure reason is generic.** It does not yet record the handler's actual exception message.
+- **JSON is built by hand.** A JSON library (such as Jackson) would be more robust.
+- **No authentication.**
+- **Task input is only the name.** Tasks do not carry a payload yet.
 
+Planned improvements:
+
+- Redis-backed queue (sorted set or Redis Streams)
+- Task payloads and recorded failure reasons
+- Jackson for JSON, and JSON request bodies
 - Authentication and authorization
-- Better JSON request/response handling
-- Docker and Docker Compose support
-- Multiple worker processes
-- Distributed worker coordination
-- Redis Streams
-- Exponential backoff
-- Metrics and monitoring
-- Structured logging
-- Health check endpoint
-- Graceful worker shutdown
-- Integration tests
-- Load testing
-- Database migration management
+- Docker and Docker Compose
+- Metrics and structured logging
+- Integration tests with Testcontainers
+- Database migration tooling
